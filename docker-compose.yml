@@ -1,0 +1,34 @@
+# Paste this into Container Station: Applications > Create.
+name: calsync
+
+services:
+  calsync:
+    image: ghcr.io/jonato1/calsync:0.1.0
+    container_name: calsync
+    command: >-
+      --data /data --env /data/calsync.env --config /data/config.test.yaml
+      run --every 5
+    restart: unless-stopped
+    stop_grace_period: 60s
+
+    # The owner of the folder below. If this is wrong, the log says what to put here.
+    user: "1000:100"
+    volumes:
+      # Change the part before the colon to your own folder, on the SSD pool.
+      - /share/PATH/calsync:/data
+
+    # Light on the NAS
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+
+    # No open ports, no extra privileges, nothing writable except the folder above
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+    logging:
+      driver: json-file
+      options: { max-size: 5m, max-file: "3" }

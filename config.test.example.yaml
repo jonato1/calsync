@@ -1,0 +1,16 @@
+# Throwaway calendars for trying out real writes. Copy to config.test.yaml.
+# Many-to-one on purpose: it is the harder case, and new Google events are split by a tag.
+lookback_days: 30
+
+calendars:
+  i_test_a: { provider: icloud, id: "REPLACE" }
+  i_test_b: { provider: icloud, id: "REPLACE" }
+  g_test:   { provider: google, create_as: "calsync test" }
+
+routes:
+  - { from: i_test_a, to: g_test }
+  - { from: i_test_b, to: g_test }
+  - from: g_test
+    choose:
+      - { if_title_contains: "#b", to: i_test_b }
+      - { default: i_test_a }

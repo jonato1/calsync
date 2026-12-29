@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.env
+data/
+*client_secret*.json
+google_*.json
+config.yaml
+config.test*.yaml
+!config.test.example.yaml
+token*.json
+*.sqlite*
+backups/

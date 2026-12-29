@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="calsync">
+<rect x="108" y="36" width="28" height="76" rx="14" fill="#0E7C7B"/>
+<rect x="224" y="36" width="28" height="76" rx="14" fill="#0E7C7B"/>
+<rect x="32" y="72" width="296" height="296" rx="60" fill="#0E7C7B"/>
+<rect x="184" y="184" width="296" height="296" rx="60" fill="#FF9B6A"/>
+<path d="M244 184H328V308A60 60 0 0 1 268 368H184V244A60 60 0 0 1 244 184Z" fill="#12343B"/>
+<rect x="226" y="246" width="60" height="60" rx="16" fill="#FFF6EC"/>
+</svg>

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1668 512" role="img" aria-label="calsync">
+<rect x="108" y="36" width="28" height="76" rx="14" fill="#0E7C7B"/>
+<rect x="224" y="36" width="28" height="76" rx="14" fill="#0E7C7B"/>
+<rect x="32" y="72" width="296" height="296" rx="60" fill="#0E7C7B"/>
+<rect x="184" y="184" width="296" height="296" rx="60" fill="#FF9B6A"/>
+<path d="M244 184H328V308A60 60 0 0 1 268 368H184V244A60 60 0 0 1 244 184Z" fill="#12343B"/>
+<rect x="226" y="246" width="60" height="60" rx="16" fill="#FFF6EC"/>
+<g transform="translate(580 366) scale(1.38)" fill="none" stroke="#FFF6EC" stroke-width="23" stroke-linecap="round" stroke-linejoin="round">
+<path transform="translate(0 0)" d="M85.4-85.4A50 50 0 1 0 85.4-14.6"/>
+<path transform="translate(130 0)" d="M100-50A50 50 0 1 0 0-50A50 50 0 1 0 100-50M100-100V0"/>
+<path transform="translate(274 0)" d="M0-150V0"/>
+<path transform="translate(318 0)" d="M66-83C59-95 47-100 35-100C16-100 4-90 4-75C4-58 18-54 36-50C56-46 70-41 70-26C70-9 55 0 36 0C20 0 7-6 0-18"/>
+<path transform="translate(424 0)" d="M0-100L42 0M84-100L25 40"/>
+<path transform="translate(544 0)" d="M0-100V0M0-56C0-84 18-100 42-100C66-100 82-84 82-56V0"/>
+<path transform="translate(670 0)" d="M85.4-85.4A50 50 0 1 0 85.4-14.6"/>
+</g>
+</svg>

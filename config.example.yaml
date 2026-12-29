@@ -1,0 +1,31 @@
+# Recommended layout: one Google calendar per Apple calendar.
+# Copy to config.yaml and replace the names and ids.
+lookback_days: 30
+
+calendars:
+  i_home:   { provider: icloud, id: "REPLACE-home" }
+  i_family: { provider: icloud, id: "REPLACE-family" }
+  i_shared: { provider: icloud, id: "REPLACE-shared" }
+
+  # An existing Google calendar is given by id.
+  g_home:   { provider: google, id: "REPLACE@gmail.com" }
+  # A Google calendar that does not exist yet: calsync creates it once and remembers it.
+  g_family: { provider: google, create_as: "Family" }
+  g_shared: { provider: google, create_as: "Shared" }
+
+# A pair is shorthand for a full, two-way route in each direction.
+pairs:
+  - [i_home, g_home]
+  - [i_family, g_family]
+  - [i_shared, g_shared]
+
+# Many-to-one, one-to-many and one-way mappings use routes instead of (or as well as) pairs:
+#
+# routes:
+#   - { from: i_home,   to: g_all }                 # mode: full, writeback: true
+#   - { from: i_family, to: g_all }
+#   - { from: i_work,   to: g_all, mode: busy }     # "Busy" blocks only, never written back
+#   - from: g_all                                   # where NEW events made in g_all go
+#     choose:
+#       - { if_title_contains: "#family", to: i_family }
+#       - { default: i_home }
