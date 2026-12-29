@@ -16,7 +16,7 @@ from .providers.base import Guarded, Provider
 from .providers.google import SCOPES, SERVICE_SCOPES, SETUP_SCOPES, GoogleProvider
 from .providers.icloud import ICloudProvider
 
-# Until milestone 5, calsync can write only to calendars whose title starts with this.
+# Calendars whose title starts with this can be written to without being in write_to.
 TEST_PREFIX = "calsync test"
 
 
@@ -37,7 +37,7 @@ class Accounts:
         return {kind: makers[kind]() for kind in makers if kind in kinds}
 
     def connect_writable(self, kinds: Collection[str]) -> dict[str, Provider]:
-        """Connections that can write, but only to test calendars."""
+        """Connections that can write, but only to test and approved calendars."""
         makers = {"google": self._google_service, "icloud": self._icloud}
         return {
             kind: Guarded(makers[kind](write=True), TEST_PREFIX) for kind in makers if kind in kinds

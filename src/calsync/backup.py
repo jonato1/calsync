@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import shutil
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -49,7 +49,7 @@ def back_up(
                 continue
             files = providers[cal.provider].export(cal_id)
             for extension, text in files.items():
-                write_private(partial / f"{_safe(cal.name)}.{extension}", text)
+                write_private(partial / f"{safe_name(cal.name)}.{extension}", text)
             events = re.findall(
                 r"^BEGIN:VEVENT\r?$[\s\S]*?^END:VEVENT\r?$", files["ics"], re.MULTILINE
             )
@@ -62,15 +62,20 @@ def back_up(
     return result
 
 
-def is_due(root: Path, now: datetime | None = None) -> bool:
-    """True unless a complete backup was made in the last day."""
+def is_due(root: Path, now: datetime | None = None, calendars: Collection[str] = ()) -> bool:
+    """True unless a backup from the last day has all these calendars.
+
+    A calendar that was only just turned on is therefore saved before anything is written to it.
+    """
     now = now or datetime.now(UTC)
     for folder in root.iterdir() if root.exists() else ():
         try:
             made = datetime.strptime(folder.name, STAMP).replace(tzinfo=UTC)
         except ValueError:
             continue
-        if timedelta(0) <= now - made < timedelta(days=1):
+        saved = {f.stem for f in folder.iterdir()}
+        recent = timedelta(0) <= now - made < timedelta(days=1)
+        if recent and {safe_name(c) for c in calendars} <= saved:
             return False
     return True
 
@@ -86,5 +91,5 @@ def _prune(root: Path, now: datetime) -> None:
             shutil.rmtree(folder)
 
 
-def _safe(name: str) -> str:
+def safe_name(name: str) -> str:
     return re.sub(r"[^\w.-]", "_", name).lstrip(".") or "_"

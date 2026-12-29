@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -350,19 +350,65 @@ def merge_raw(resources: Iterable[str]) -> str:
     zones: dict[str, None] = {}
     events: list[str] = []
     for text in resources:
-        block: list[str] = []
-        kind = ""
-        for line in text.replace("\r\n", "\n").split("\n"):
-            if not kind and line.startswith("BEGIN:") and line != "BEGIN:VCALENDAR":
-                kind, block = line[6:], []
-            if kind:
-                block.append(line)
-            if kind and line == f"END:{kind}":
-                joined = "\r\n".join(block)
-                if kind == "VTIMEZONE":
-                    zones[joined] = None
-                else:
-                    events.append(joined)
-                kind = ""
+        for kind, block in _blocks(text):
+            if kind == "VTIMEZONE":
+                zones[block] = None
+            else:
+                events.append(block)
     head = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//calsync backup//EN"]
     return "\r\n".join([*head, *zones, *events, "END:VCALENDAR", ""])
+
+
+def split_raw(text: str) -> list[tuple[str, str]]:
+    """Undo `merge_raw`: one (uid, .ics text) for each event, with its changed occurrences."""
+    zones: dict[str, str] = {}
+    events: dict[str, list[str]] = {}
+    for kind, block in _blocks(text):
+        if kind == "VTIMEZONE":
+            zones.setdefault(_field(block, "TZID"), block)
+        elif kind == "VEVENT":
+            events.setdefault(_field(block, "UID"), []).append(block)
+    out = []
+    for uid, blocks in events.items():
+        body = "\r\n".join(blocks)
+        plain = body.replace("\r\n ", "").replace('"', "")
+        used = [
+            z for name, z in zones.items() if f"TZID={name}:" in plain or f"TZID={name};" in plain
+        ]
+        head = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//calsync backup//EN"]
+        out.append((uid, "\r\n".join([*head, *used, body, "END:VCALENDAR", ""])))
+    return out
+
+
+def _blocks(text: str) -> Iterator[tuple[str, str]]:
+    """The top-level components of a calendar, as text."""
+    kind, block = "", []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if not kind and line.startswith("BEGIN:") and line != "BEGIN:VCALENDAR":
+            kind, block = line[6:], []
+        if kind:
+            block.append(line)
+        if kind and line == f"END:{kind}":
+            yield kind, "\r\n".join(block)
+            kind = ""
+
+
+def _field(block: str, name: str) -> str:
+    for line in block.replace("\r\n ", "").split("\r\n"):
+        head, _, value = line.partition(":")
+        if head.split(";")[0].upper() == name:
+            return value
+    return ""
+
+
+def restored_resource(text: str, new_uid: str) -> str:
+    """A saved event without its guests, so that putting it back cannot email anyone."""
+    calendar = icalendar.Calendar.from_ical(text)
+    parts = calendar.walk("VEVENT")
+    had_people = any(name in part for part in parts for name in ("ATTENDEE", "ORGANIZER"))
+    for part in parts:
+        for name in ("ATTENDEE", "ORGANIZER", MARKER_PROPERTY):
+            part.pop(name, None)
+        if had_people:  # no longer the invitation it was, so it must not pass for it
+            part["UID"] = icalendar.vText(new_uid)
+    return calendar.to_ical().decode()

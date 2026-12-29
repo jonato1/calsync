@@ -42,6 +42,7 @@ from .base import (
     NotFound,
     ProviderError,
     Rejected,
+    Saved,
     TokenInvalid,
     Unreadable,
 )
@@ -59,6 +60,7 @@ QUIET = {"sendUpdates": "none"}  # Google's default would email some guests
 MARKER_KEY = "calsync"
 SETTLE = (0.5, 1, 2, 4)  # seconds to wait for Google to show what was just written
 CALENDAR_TAG = "calsync:"  # in the description of calendars calsync created
+RESTORED = ("reminders", "colorId", "visibility")  # kept in addition to `Content`
 IGNORED_TYPES = {"birthday", "workingLocation"}  # Google-only entries, not real events
 
 
@@ -149,10 +151,20 @@ class GoogleProvider:
         self._send("POST", f"/calendars/{_q(cal_id)}/acl", body, {"sendNotifications": "false"})
 
     def create(
-        self, cal_id: str, event_id: str, content: Content, marker: Marker | None
+        self,
+        cal_id: str,
+        event_id: str,
+        content: Content,
+        marker: Marker | None,
+        extra: dict | None = None,
     ) -> RemoteEvent:
         zone = self._zone(cal_id)
-        body = {"id": event_id, **_body(content, zone, marker), **_repeats(content, [], zone)}
+        body = {
+            **(extra or {}),
+            "id": event_id,
+            **_body(content, zone, marker),
+            **_repeats(content, [], zone),
+        }
         if not content.recurrence:
             del body["recurrence"]
         item = self._send("POST", f"/calendars/{_q(cal_id)}/events", body, QUIET)
@@ -266,6 +278,16 @@ class GoogleProvider:
             "json": json.dumps({"timeZone": zone, "items": items}, indent=1, ensure_ascii=False),
             "ics": build((e.uid, e.content, e.updated) for e in events),
         }
+
+    def saved(self, files: dict[str, str]) -> tuple[list[Saved], list[str]]:
+        data = json.loads(files["json"])
+        raw = {item["id"]: item for item in data["items"]}
+        events, unreadable = _assemble(data["items"], data["timeZone"])
+        return [Saved(e, raw[e.id]) for e in events], unreadable
+
+    def restore(self, cal_id: str, event_id: str, saved: Saved) -> RemoteEvent:
+        extra = {k: saved.raw[k] for k in RESTORED if k in saved.raw}
+        return self.create(cal_id, event_id, saved.event.content, None, extra)
 
     # --- requests ----------------------------------------------------------------------------
 

@@ -249,6 +249,8 @@ class _Planner:
     def _linked(self, origin: Key, links: list[Link]) -> Group:
         group = Group(origin)
         event = self.state.events.get(origin)
+        if any((origin.cal, link.target) in self.config.paused for link in links):
+            return group  # turned off by a person: leave the event and its copies as they are
         # An unreadable calendar may hold a newer edit or deletion, so leave the event alone.
         if ({origin.cal} | {link.target for link in links}) & self.unavailable:
             return group

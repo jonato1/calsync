@@ -13,7 +13,7 @@ from xml.sax.saxutils import escape
 
 import requests
 
-from ..ics import edit_resource, merge_raw, new_resource, parse
+from ..ics import edit_resource, merge_raw, new_resource, parse, restored_resource, split_raw
 from ..model import Content, Marker, RemoteEvent
 from .base import (
     AlreadyExists,
@@ -23,6 +23,7 @@ from .base import (
     NotFound,
     ProviderError,
     Rejected,
+    Saved,
     Unreadable,
 )
 from .http import Http
@@ -44,6 +45,7 @@ class ICloudProvider:
         methods = {"GET", "PROPFIND", "REPORT"} | ({"PUT", "DELETE"} if write else set())
         self.http = Http(session, "iCloud", "icloud.com", frozenset(methods), **http_options)
         self._home: str | None = None
+        self._titles: dict[str, str] | None = None
         self._addresses: set[str] = {f"mailto:{username}"}
 
     # --- Provider interface ------------------------------------------------------------------
@@ -90,10 +92,11 @@ class ICloudProvider:
         )
 
     def title(self, cal_id: str) -> str:
-        for info in self.list_calendars():
-            if info.id == cal_id:
-                return info.title
-        raise NotFound("iCloud: calendar not found")
+        if self._titles is None:  # one request answers for every calendar
+            self._titles = {info.id: info.title for info in self.list_calendars()}
+        if cal_id not in self._titles:
+            raise NotFound("iCloud: calendar not found")
+        return self._titles[cal_id]
 
     def get(self, cal_id: str, event_id: str) -> RemoteEvent:
         etag, text = self._text(cal_id, event_id)
@@ -112,6 +115,19 @@ class ICloudProvider:
 
     def export(self, cal_id: str) -> dict[str, str]:
         return {"ics": merge_raw(t for _, _, t in self._read(cal_id, list(self._etags(cal_id))))}
+
+    def saved(self, files: dict[str, str]) -> tuple[list[Saved], list[str]]:
+        self._home_url()  # also finds which addresses are this account's own
+        events, unreadable = [], []
+        for uid, text in split_raw(files["ics"]):
+            try:
+                event = self._event(uid, "", text)
+            except Unreadable:
+                unreadable.append(uid)
+                continue
+            if event:
+                events.append(Saved(event, text))
+        return events, unreadable
 
     # --- writing: each event is one file, so every write is all or nothing ---------------------
 
@@ -137,6 +153,11 @@ class ICloudProvider:
             raise Rejected("iCloud: refused to change an event with other people on it")
         text = edit_resource(text, content, marker, datetime.now(UTC))
         self._put(cal_id, event_id, text, {"If-Match": etag}, EtagMismatch)
+        return self._read_back(cal_id, event_id)
+
+    def restore(self, cal_id: str, event_id: str, saved: Saved) -> RemoteEvent:
+        text = restored_resource(saved.raw, event_id)
+        self._put(cal_id, event_id, text, {"If-None-Match": "*"}, AlreadyExists)
         return self._read_back(cal_id, event_id)
 
     def delete(self, cal_id: str, event_id: str, etag: str) -> None:

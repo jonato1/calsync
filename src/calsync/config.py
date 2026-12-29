@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Collection
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -58,6 +59,31 @@ class Config:
     calendars: dict[str, Calendar]
     routes: tuple[Route, ...]
     lookback_days: int = 30
+    # The calendars calsync may write to, with the title each must really have. None means the
+    # setting was left out, and then only calendars named as test calendars can be written to.
+    write_to: dict[str, str] | None = None
+    paused: frozenset[tuple[str, str]] = frozenset()  # (source, target) of routes turned off
+
+    def is_on(self, route: Route) -> bool:
+        """A route is on only if calsync may write everywhere the route needs to."""
+        needs = {*route.targets, *([route.source] if route.writeback else [])}
+        return self.write_to is None or needs <= self.write_to.keys()
+
+    def active(self, undone: Collection[str] = ()) -> Config:
+        """Just the routes that are on, and the calendars they use. The rest are left alone."""
+        on, off = [], []
+        for route in self.routes:
+            touches = {route.source, *route.targets}
+            (on if self.is_on(route) and not touches & set(undone) else off).append(route)
+        used = {c for r in on for c in (r.source, *r.targets)}
+        return replace(
+            self,
+            calendars={n: c for n, c in self.calendars.items() if n in used}
+            if off
+            else self.calendars,
+            routes=tuple(on),
+            paused=frozenset((r.source, t) for r in off for t in r.targets),
+        )
 
     def routes_from(self, cal: str) -> list[Route]:
         return [r for r in self.routes if r.source == cal]
@@ -80,7 +106,9 @@ def parse_config(data: object) -> Config:
     if not isinstance(data, dict):
         raise ConfigError(["the config must be a mapping with 'calendars' and 'routes'"])
     problems: list[str] = []
-    _unknown_keys(data, {"calendars", "routes", "pairs", "lookback_days"}, "config", problems)
+    _unknown_keys(
+        data, {"calendars", "routes", "pairs", "lookback_days", "write_to"}, "config", problems
+    )
 
     lookback = data.get("lookback_days", 30)
     if type(lookback) is not int or lookback < 0:
@@ -112,9 +140,29 @@ def parse_config(data: object) -> Config:
                 problems.append(f"duplicate route from '{route.source}' to '{target}'")
             seen.add((route.source, target))
 
+    write_to = _parse_write_to(data, calendars, problems)
     if problems:
         raise ConfigError(list(dict.fromkeys(problems)))
-    return Config(calendars, tuple(routes), lookback)
+    return Config(calendars, tuple(routes), lookback, write_to)
+
+
+def _parse_write_to(
+    data: dict, calendars: dict[str, Calendar], problems: list[str]
+) -> dict[str, str] | None:
+    if "write_to" not in data:
+        return None
+    raw = data["write_to"] or {}
+    if not isinstance(raw, dict):
+        problems.append("write_to must list calendars with their titles, like  g_home: Home")
+        return {}
+    for name, title in raw.items():
+        if name not in calendars:
+            problems.append(f"write_to: unknown calendar '{name}'")
+        elif not isinstance(title, str) or not title.strip():
+            problems.append(f"write_to: give the exact title of '{name}'")
+        elif calendars[name].create_as not in (None, title):
+            problems.append(f"write_to: the title of '{name}' does not match its create_as")
+    return dict(raw)
 
 
 def _parse_calendars(raw: object, problems: list[str]) -> dict[str, Calendar]:
@@ -242,6 +290,8 @@ def describe(config: Config) -> str:
             if route.writeback
             else f"    Changes to a copy are undone; only {route.source} can change it."
         )
+        if config.write_to is not None:
+            lines.append("    ON" if config.is_on(route) else "    OFF: nothing is written for it")
     unused = set(config.calendars) - {c for r in config.routes for c in (r.source, *r.targets)}
     if unused:
         lines += ["", f"Not used by any route: {', '.join(sorted(unused))}"]

@@ -19,6 +19,12 @@ pairs:
   - [i_family, g_family]
   - [i_shared, g_shared]
 
+# The calendars calsync may write to, each with its exact title. Everything else is locked, and a
+# route is on only if every calendar it writes to is listed: both sides of a pair, or just the
+# target of a one-way route. Start with one, and add the others as you come to trust it.
+write_to: {}
+#   g_shared: "Shared"
+
 # Many-to-one, one-to-many and one-way mappings use routes instead of (or as well as) pairs:
 #
 # routes:

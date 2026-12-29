@@ -73,6 +73,14 @@ class CalendarInfo:
     writable: bool = True
 
 
+@dataclass(frozen=True)
+class Saved:
+    """One event from a backup. For iCloud, whose backups have no file names, `id` is the UID."""
+
+    event: RemoteEvent
+    raw: object  # the provider's own form, which has details such as alarms
+
+
 class Provider(Protocol):
     def list_calendars(self) -> list[CalendarInfo]: ...
 
@@ -104,12 +112,21 @@ class Provider(Protocol):
 
     def delete(self, cal_id: str, event_id: str, etag: str) -> None: ...
 
+    def saved(self, files: dict[str, str]) -> tuple[list[Saved], list[str]]:
+        """Read back what `export` made: the events, and the ids of any it cannot understand."""
+        ...
+
+    def restore(self, cal_id: str, event_id: str, saved: Saved) -> RemoteEvent:
+        """Create a saved event again under a new id, without its guests or marker."""
+        ...
+
 
 class Guarded:
-    """Lets writes through only to calendars whose title starts with a given prefix.
+    """Lets writes through only to approved calendars and to test calendars.
 
-    Used until calsync has been proven on test calendars. The title is read from the provider,
-    so a mistake in the config cannot point a write at a real calendar.
+    A test calendar is one whose title, read from the provider, starts with the prefix. Others
+    must be approved one by one, by name and title, so a wrong id in the config cannot point a
+    write at the wrong calendar.
     """
 
     def __init__(self, provider: Provider, prefix: str):
@@ -118,15 +135,23 @@ class Guarded:
         self._allowed: dict[str, bool] = {}
 
     def __getattr__(self, name: str):
-        if name not in ("list_calendars", "fetch", "get", "export", "title"):
+        if name not in ("list_calendars", "fetch", "get", "export", "title", "saved"):
             raise AttributeError(name)
         return getattr(self._provider, name)
+
+    def approve(self, cal_id: str, title: str) -> str | None:
+        """Allow writing if the calendar really has this title. Otherwise return its real one."""
+        actual = self._provider.title(cal_id)
+        if actual.strip() != title.strip():
+            return actual
+        self._allowed[cal_id] = True
+        return None
 
     def _check(self, cal_id: str) -> None:
         if cal_id not in self._allowed:
             self._allowed[cal_id] = self._provider.title(cal_id).startswith(self._prefix)
         if not self._allowed[cal_id]:
-            raise Rejected("writing to this calendar is locked; only test calendars are allowed")
+            raise Rejected("writing to this calendar is locked; it has not been approved")
 
     def create_calendar(self, title: str, managed_as: str) -> str:
         if not title.startswith(self._prefix):
@@ -144,3 +169,7 @@ class Guarded:
     def delete(self, cal_id, event_id, etag) -> None:
         self._check(cal_id)
         self._provider.delete(cal_id, event_id, etag)
+
+    def restore(self, cal_id, event_id, saved) -> RemoteEvent:
+        self._check(cal_id)
+        return self._provider.restore(cal_id, event_id, saved)

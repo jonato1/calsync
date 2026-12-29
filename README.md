@@ -2,8 +2,8 @@
 
 Two-way sync between Google and iCloud calendars.
 
-**Status: milestone 4.** Syncing works, but writing is locked to calendars whose title starts with
-"calsync test". On your real calendars it can still only read, back up and do dry runs.
+Nothing is written until you ask for it: every command is a dry run by default, and calsync can write
+only to calendars you list in the config.
 
 ## Setup (once, on the Mac)
 
@@ -68,14 +68,66 @@ event** in the test calendars, so keep nothing real in them.
 | `uv run calsync backup` | Saves every calendar in the config to `data/backups/`, keeping 30 days |
 | `uv run calsync sync` | Dry run: lists what a sync would do |
 | `uv run calsync sync --titles` | The same, with event titles and dates |
-| `uv run calsync sync --apply` | Really syncs (test calendars only), after a daily backup |
+| `uv run calsync sync --all` | Dry run of every route, including those that are off |
+| `uv run calsync sync --apply` | Really syncs the routes that are on, after a daily backup |
 | `uv run calsync review` | Lists events that may already exist on both sides, to link or keep apart |
 | `uv run calsync rebuild` | Recreates a lost ledger from the copies in your calendars |
+| `uv run calsync restore` | Lists backups, and puts events back from one |
+| `uv run calsync undo` | Shows which copies would be removed; `--apply` removes them |
 
 Add `--config config.test.yaml` right after `calsync` to use the test calendars. Each config has its
 own ledger and backups.
 
 Exit codes: 0 fine, 1 something needs attention, 2 setup or config problem.
+
+## Turning on real calendars
+
+List a calendar under `write_to` in the config, with its exact title, to let calsync write to it:
+
+```yaml
+write_to:
+  g_doctor: "Doctor Appts"
+```
+
+- A route is on only if every calendar it writes to is listed. A one-way route needs its target. A
+  two-way pair needs both sides.
+- If the title does not match the real calendar, nothing is written and you are alerted. After
+  renaming a calendar, change it here too.
+- For each Google calendar, run `google-setup` once after listing it. That creates it if needed and
+  shares it with the service account.
+- `calsync routes` shows what is on. `calsync sync --titles` shows what the next sync would do.
+- To pause a route, remove its calendars from `write_to`. Its events and copies stay as they are, and
+  catch up when you put it back.
+
+A config without `write_to` can write only to calendars whose title starts with "calsync test".
+
+## Putting events back
+
+```bash
+uv run calsync restore                                              # list the backups
+uv run calsync restore 2027-01-31T060000Z --calendar i_home --titles   # what it would put back
+```
+
+Add `--apply` to do it. By default it restores only events that are missing now. `--changed` also puts
+back the old version of events that have changed, and `--title TEXT` picks particular events. It
+never deletes anything. Events that had guests come back without them, so nobody is emailed. The
+calendar must be in `write_to`.
+
+## Removing the copies
+
+`calsync undo` removes the copies calsync made, everywhere or only `--in` some calendars. Originals are
+never touched. It keeps a copy if its original is gone, or if it has a change that was not synced
+yet, and tells you which. Those calendars then stop syncing until you run `undo --cancel`.
+
+To remove calsync completely: run `undo --apply`, delete the Container Station application and its
+folder, delete the service account in Google Cloud, and revoke the app-specific password at
+[account.apple.com](https://account.apple.com). Delete any Google calendars it created yourself.
+
+## When a sign-in stops working
+
+- **Apple:** create a new app-specific password and put it in `.env` (`calsync.env` on the NAS).
+- **Google, syncing:** create a new key for the service account and replace `google_service.json`.
+- **Google, reading on the Mac:** run `calsync auth` again.
 
 ## Running it on a QNAP
 
@@ -100,6 +152,9 @@ without root, and is limited to half a CPU core and 256 MB of memory. The image 
    the folder on the `volumes` line to yours.
 5. Look at the container's log. If it names a different `user:` line, put that in the compose file and
    recreate the application.
+
+Run other commands in the container's terminal, for example `calsync sync --titles`. Use the NAS for
+anything that needs the ledger, such as `undo`, `restore` and `review`.
 
 To update, change the version on the `image` line and recreate the application.
 

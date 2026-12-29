@@ -3,11 +3,13 @@ name: calsync
 
 services:
   calsync:
-    image: ghcr.io/jonato1/calsync:0.1.0
+    image: ghcr.io/jonato1/calsync:0.2.0
     container_name: calsync
-    command: >-
-      --data /data --env /data/calsync.env --config /data/config.test.yaml
-      run --every 5
+    command: run --every 5
+    environment:
+      CALSYNC_DATA: /data
+      CALSYNC_ENV: /data/calsync.env
+      CALSYNC_CONFIG: /data/config.test.yaml
     restart: unless-stopped
     stop_grace_period: 60s
 

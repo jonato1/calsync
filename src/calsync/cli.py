@@ -9,19 +9,23 @@ import logging
 import os
 import signal
 import sys
+import time
 from collections import Counter
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
+from . import restore as restoring
+from . import undo as undoing
 from .accounts import TEST_PREFIX, Accounts, SetupError, require_owner
-from .backup import back_up, is_due
+from .backup import back_up, is_due, safe_name
 from .config import Config, ConfigError, describe, load_config
 from .engine import Engine, Report
 from .ledger import Ledger, LedgerError
 from .model import Key
 from .planner import Match, describe_action
-from .providers.base import Provider, ProviderError
+from .providers.base import NotFound, Provider, ProviderError
 from .service import Monitor, Service
 from .suggest import suggest_config
 
@@ -44,9 +48,15 @@ def main(argv: list[str] | None = None) -> int:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="calsync", description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("config.yaml"))
-    parser.add_argument("--env", type=Path, default=Path(".env"))
-    parser.add_argument("--data", type=Path, default=Path("data"), help="tokens, ledger, backups")
+
+    def place(name, default, text):
+        # In the container these come from the environment, so commands there stay short.
+        value = Path(os.environ.get(f"CALSYNC_{name.upper()}", default))
+        parser.add_argument(f"--{name}", type=Path, default=value, help=text)
+
+    place("config", "config.yaml", "which calendars and routes to use")
+    place("env", ".env", "file with the iCloud sign-in")
+    place("data", "data", "folder for tokens, ledger and backups")
     commands = parser.add_subparsers(dest="command", required=True)
 
     def add(name, run, text):
@@ -69,12 +79,24 @@ def _parser() -> argparse.ArgumentParser:
         help="permit a mass deletion in these calendars, this time only",
     )
     sync.add_argument("--titles", action="store_true", help="include event titles and dates")
+    sync.add_argument("--all", action="store_true", help="dry run of every route, on or off")
     service = add("run", _run, "keep syncing until stopped, for unattended use")
     service.add_argument("--every", type=float, default=5, metavar="MINUTES")
     review = add("review", _review, "decide on events that may already exist on both sides")
     review.add_argument("--same", nargs="+", default=[], metavar="CODE", help="link them")
     review.add_argument("--different", nargs="+", default=[], metavar="CODE", help="copy both")
     add("rebuild", _rebuild, "recreate a lost ledger from the copies in your calendars")
+    undo = add("undo", _undo, "remove the copies calsync made; originals are never touched")
+    undo.add_argument("--in", nargs="+", default=[], metavar="CALENDAR", dest="targets")
+    undo.add_argument("--apply", action="store_true", help="really remove them")
+    undo.add_argument("--cancel", action="store_true", help="let these calendars sync again")
+    restore = add("restore", _restore, "put events back from a backup; without one, list them")
+    restore.add_argument("backup", nargs="?", help="a folder name such as 2027-01-31T060000Z")
+    restore.add_argument("--calendar", metavar="NAME")
+    restore.add_argument("--title", default="", help="only events whose title contains this")
+    restore.add_argument("--changed", action="store_true", help="also put back old versions")
+    restore.add_argument("--titles", action="store_true", help="show titles and dates")
+    restore.add_argument("--apply", action="store_true", help="really restore them")
     add("google-setup", _google_setup, "create missing Google calendars and share them")
     return parser
 
@@ -142,6 +164,28 @@ def _open_ledger(args) -> Iterator[Ledger]:
         os.close(lock)
 
 
+def _approve(config: Config, providers: dict, ledger: Ledger, names: Collection[str]) -> None:
+    """Unlock the calendars named in write_to, after checking each is the one it claims to be."""
+    if config.write_to is None:
+        return _require_test_calendars(config, providers)
+    for name in names:
+        if name not in config.write_to:
+            continue
+        cal = config.calendars[name]
+        cal_id = cal.id or ledger.remote_id(name)
+        if cal_id is None:
+            raise SetupError(f"{name} does not exist yet; run: calsync google-setup")
+        try:
+            actual = providers[cal.provider].approve(cal_id, config.write_to[name])
+        except NotFound as e:
+            raise ProviderError(f"{name}: not found, or not shared with calsync") from e
+        if actual is not None:
+            raise SetupError(
+                f'{name}: write_to expects the title "{config.write_to[name]}", but the '
+                f'calendar is called "{actual}". Nothing was written'
+            )
+
+
 def _require_test_calendars(config: Config, providers: dict[str, Provider]) -> None:
     """Explain the lock up front. `Guarded` enforces it on every write regardless."""
     locked = []
@@ -151,8 +195,8 @@ def _require_test_calendars(config: Config, providers: dict[str, Provider]) -> N
             locked.append(cal.name)
     if locked:
         raise SetupError(
-            f'writing is limited to calendars named "{TEST_PREFIX}..." for now. '
-            f"Locked: {', '.join(locked)}"
+            f'without write_to in the config, only calendars named "{TEST_PREFIX}..." can be '
+            f"written to. Locked: {', '.join(locked)}"
         )
 
 
@@ -170,7 +214,12 @@ def _backup(args) -> int:
 def _sync(args) -> int:
     if not args.apply:
         config, providers, ledger = _connect(args)
-        report = Engine(config, providers, ledger).run(allow_deletes=args.allow_deletes)
+        active = config.active(ledger.undone())
+        if args.all or not active.routes:
+            active = config
+            if config.write_to is not None:
+                print("Showing every route, including those that are off.")
+        report = Engine(active, providers, ledger).run(allow_deletes=args.allow_deletes)
         print(format_report(report, args.titles))
         return OK if report.ok else ATTENTION
     report, backup = _apply(args, args.allow_deletes)
@@ -185,13 +234,22 @@ def _apply(args, allow_deletes: Collection[str] = ()) -> tuple[Report, Path | No
     config = load_config(args.config)
     if unknown := set(allow_deletes) - set(config.calendars):
         raise SetupError(f"unknown calendar in --allow-deletes: {', '.join(sorted(unknown))}")
+    if not config.active().routes:
+        raise SetupError("no route is on; add calendars to write_to in the config")
     providers = Accounts(args.data, args.env).connect_writable(_kinds(config))
-    _require_test_calendars(config, providers)
+    if config.write_to is None:
+        _require_test_calendars(config, providers)
     backup = None
     with _open_ledger(args) as ledger:
+        config = config.active(ledger.undone())
+        if not config.routes:
+            raise SetupError("undo turned everything off; see: calsync undo --help")
+        if config.write_to is not None:
+            _approve(config, providers, ledger, config.calendars)
         backups = _private_name(args, "backups")
-        if is_due(backups):
-            backup = back_up(config, providers, ledger, backups).folder
+        existing = [c.name for c in config.calendars.values() if c.id or ledger.remote_id(c.name)]
+        if is_due(backups, calendars=existing):
+            backup = _back_up(args, config, providers, ledger)
         report = Engine(config, providers, ledger).run(apply=True, allow_deletes=allow_deletes)
     return report, backup
 
@@ -229,6 +287,7 @@ def _review(args) -> int:
     config = load_config(args.config)
     providers = Accounts(args.data, args.env).connect(_kinds(config))
     with _open_ledger(args) as ledger:
+        config = _on_or_all(config, ledger)
         engine = Engine(config, providers, ledger)
         report = engine.run()
         matches: dict[str, Match] = {}
@@ -265,6 +324,7 @@ def _rebuild(args) -> int:
     config = load_config(args.config)
     providers = Accounts(args.data, args.env).connect(_kinds(config))
     with _open_ledger(args) as ledger:
+        config = _on_or_all(config, ledger)
         notes = Engine(config, providers, ledger).rebuild()
         links = len(ledger.state().links)
     print(f"Rebuilt the ledger: {links} copies linked. No calendar was changed.")
@@ -272,9 +332,134 @@ def _rebuild(args) -> int:
     return ATTENTION if notes else OK
 
 
+def _on_or_all(config: Config, ledger: Ledger) -> Config:
+    active = config.active(ledger.undone())
+    return active if active.routes else config
+
+
+def _undo(args) -> int:
+    config = load_config(args.config)
+    copied_to = dict.fromkeys(t for r in config.active().routes for t in r.targets)
+    if unknown := set(args.targets) - copied_to.keys():
+        raise SetupError(f"no route that is on copies into: {', '.join(sorted(unknown))}")
+    targets = args.targets or list(copied_to)
+    if not targets:
+        raise SetupError("no route is on, so there is nothing to undo")
+    if args.cancel:
+        with _open_ledger(args) as ledger:
+            ledger.clear_undone(targets)
+        print(f"These will sync again from the next run: {', '.join(targets)}")
+        return OK
+    if not args.apply:
+        config, providers, ledger = _connect(args)
+        plan = undoing.plan_undo(config, providers, ledger, targets)
+        print("Dry run. Nothing was changed.")
+        _print_undo(plan, targets, "Would remove", len(plan.remove))
+        return OK
+    providers = Accounts(args.data, args.env).connect_writable(_kinds(config))
+    with _open_ledger(args) as ledger:
+        _approve(config, providers, ledger, targets)
+        plan = undoing.plan_undo(config, providers, ledger, targets)
+        print(f"Backed up to {_back_up_first(args, config, providers, ledger, targets)}")
+        done = undoing.carry_out(plan, config, providers, ledger, targets)
+    _print_undo(plan, targets, "Removed", done)
+    print("They will not sync again unless you run the same command with --cancel.")
+    return OK if done == len(plan.remove) else ATTENTION
+
+
+def _print_undo(plan: undoing.UndoPlan, targets: list[str], verb: str, count: int) -> None:
+    print(f"{verb} {count} copies from {', '.join(targets)}. Originals are not touched.")
+    for key, reason in plan.keep:
+        print(f"  - kept {key.cal}/{key.id}: {reason}")
+
+
+def _back_up_first(args, config, providers, ledger, names: Collection[str]) -> Path:
+    """These calendars and every one in use, so that it also counts as the daily backup."""
+    names = {*names, *config.active().calendars}
+    only = {n: c for n, c in config.calendars.items() if n in names}
+    return _back_up(args, replace(config, calendars=only), providers, ledger)
+
+
+def _back_up(args, config, providers, ledger) -> Path:
+    while True:
+        try:
+            return back_up(config, providers, ledger, _private_name(args, "backups")).folder
+        except FileExistsError:  # folders are named to the second
+            time.sleep(0.2)
+
+
+def _restore(args) -> int:
+    config = load_config(args.config)
+    root = _private_name(args, "backups")
+    if not args.backup:
+        for folder in sorted(root.glob("*Z")) if root.exists() else []:
+            names = sorted({f.stem for f in folder.iterdir()})
+            print(f"{folder.name}: {', '.join(names)}")
+        print("To see what one would put back: calsync restore FOLDER --calendar NAME")
+        return OK
+    folder = root / args.backup
+    if folder.parent != root or not folder.is_dir():
+        raise SetupError(f"no backup called {args.backup}; run restore to list them")
+    if args.calendar not in config.calendars:
+        raise SetupError("give --calendar with a name from the config")
+    cal = config.calendars[args.calendar]
+    files = restoring.read_backup(folder, safe_name(cal.name))
+    if not files:
+        raise SetupError(f"{cal.name} is not in that backup")
+
+    def plan_with(provider, ledger):
+        cal_id = cal.id or ledger.remote_id(cal.name)
+        if cal_id is None:
+            raise SetupError(f"{cal.name} does not exist; run: calsync google-setup")
+        return cal_id, restoring.plan_restore(
+            provider, cal.name, cal_id, files, args.changed, args.title
+        )
+
+    accounts = Accounts(args.data, args.env)
+    if not args.apply:
+        _, providers, ledger = _connect(args)
+        _, plan = plan_with(providers[cal.provider], ledger)
+        print("Dry run. Nothing was changed.")
+        _print_restore(plan, "Would put back", len(plan.add) + len(plan.change), args.titles)
+        return OK
+    if config.write_to is not None and cal.name not in config.write_to:
+        raise SetupError(f"{cal.name} is not in write_to, so calsync may not change it")
+    kinds = {cal.provider, *_kinds(config.active())}
+    providers = accounts.connect_writable(kinds)
+    with _open_ledger(args) as ledger:
+        only = replace(config, calendars={cal.name: cal})
+        _approve(only, providers, ledger, [cal.name])
+        cal_id, plan = plan_with(providers[cal.provider], ledger)
+        print(f"Backed up to {_back_up_first(args, config, providers, ledger, [cal.name])}")
+        done = restoring.carry_out(plan, providers[cal.provider], cal.name, cal_id)
+    _print_restore(plan, "Put back", done, args.titles)
+    return OK if done == len(plan.add) + len(plan.change) else ATTENTION
+
+
+def _print_restore(plan: restoring.RestorePlan, verb: str, count: int, titles: bool) -> None:
+    print(f"{verb} {count} events.")
+    for kind, items in (("missing", plan.add), ("changed", [s for s, _ in plan.change])):
+        for item in items if titles else []:
+            content = item.event.content
+            print(f'  {kind}: "{" ".join(content.title.split())}", {_when(content)}')
+    if guests := sum(s.event.other_attendees for s in plan.add):
+        print(f"  {guests} had other people on them. They come back without those people.")
+    if plan.differs:
+        print(f"  {plan.differs} are different now and were left alone; --changed includes them.")
+    if plan.copies:
+        print(f"  {plan.copies} are calsync's copies; the next sync makes any that are missing.")
+    print(*(f"  - {s}" for s in plan.skipped), sep="\n", end="\n" if plan.skipped else "")
+
+
 def _google_setup(args) -> int:
     config = load_config(args.config)
-    calendars = [c for c in config.calendars.values() if c.provider == "google"]
+    calendars = [
+        c
+        for c in config.calendars.values()
+        if c.provider == "google" and (config.write_to is None or c.name in config.write_to)
+    ]
+    if not calendars:
+        raise SetupError("add a Google calendar to write_to in the config first")
     provider, email = Accounts(args.data, args.env).google_setup()
     existing = provider.list_calendars()
     titles = {info.id: info.title for info in existing}
@@ -284,10 +469,13 @@ def _google_setup(args) -> int:
         title = cal.create_as or titles.get(cal.id)
         if title is None:
             raise SetupError(f"{cal.name}: no Google calendar has that id")
-        if not title.startswith(TEST_PREFIX):
+        if config.write_to is None and not title.startswith(TEST_PREFIX):
             raise SetupError(
-                f'{cal.name}: setup is limited to calendars named "{TEST_PREFIX}..." for now'
+                f"{cal.name}: without write_to in the config, setup is limited to calendars named "
+                f'"{TEST_PREFIX}..."'
             )
+        if config.write_to is not None and title.strip() != config.write_to[cal.name].strip():
+            raise SetupError(f'{cal.name}: is called "{title}", which is not what write_to says')
         if cal.create_as and cal.name not in managed and title in titles.values():
             raise SetupError(f'{cal.name}: "{title}" already exists; use its id instead')
     with _open_ledger(args) as ledger:
@@ -299,6 +487,8 @@ def _google_setup(args) -> int:
             provider.share(cal_id, email)
             ledger.bind(cal.name, "google", cal_id)
             print(f"  {cal.name}: {'created and shared' if created else 'shared'}")
+            if cal.create_as:
+                print(f'    for a config used elsewhere: {{ provider: google, id: "{cal_id}" }}')
     print("Done. calsync can now sync these Google calendars.")
     return OK
 

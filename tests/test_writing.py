@@ -23,6 +23,7 @@ from calsync.providers.base import (
     NotFound,
     ProviderError,
     Rejected,
+    Saved,
 )
 from calsync.providers.google import GoogleProvider
 from calsync.providers.icloud import ICloudProvider
@@ -240,6 +241,7 @@ def test_lock_allows_test_calendars_only(side):
         lambda: locked.create(cal, "other", event(), None),
         lambda: locked.update(cal, "abcde", event("X"), None, made.etag),
         lambda: locked.delete(cal, "abcde", made.etag),
+        lambda: locked.restore(cal, "other", Saved(made, {})),
         lambda: locked.create_calendar("Family", "n"),
     ):
         with pytest.raises(Rejected, match="locked"):
@@ -253,8 +255,22 @@ def test_lock_allows_test_calendars_only(side):
         server.calendars[0]["summary"] = "calsync test"
     else:
         server.calendars[cal] = "calsync test A"
+        provider._titles = None  # looked up once per run
     open_ = Guarded(provider, "calsync test")
     open_.delete(cal, "abcde", made.etag)
+
+
+def test_a_real_calendar_is_unlocked_only_under_its_own_title(side):
+    _, provider, cal = side
+    title = "Me" if cal == CAL else "Home"
+    locked = Guarded(provider, "calsync test")
+    assert locked.approve(cal, "Family") == title
+    with pytest.raises(Rejected, match="locked"):
+        locked.create(cal, "abcde", event(), None)
+    assert locked.approve(cal, title) is None
+    locked.create(cal, "abcde", event(), None)
+    with pytest.raises(Rejected, match="locked"):
+        locked.create("hol" if cal == CAL else "ABC-1", "abcde", event(), None)
 
 
 # --- the whole thing, end to end ------------------------------------------------------------------

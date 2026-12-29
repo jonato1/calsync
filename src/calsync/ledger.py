@@ -101,6 +101,21 @@ class Ledger:
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO meta VALUES ('initialized', '1')")
 
+    def undone(self) -> set[str]:
+        """Calendars whose copies were removed by `undo`. They stay out of syncing until told."""
+        rows = self.db.execute("SELECT value FROM meta WHERE key LIKE 'undone:%'")
+        return {row[0] for row in rows}
+
+    def set_undone(self, names: Iterable[str]) -> None:
+        with self.db:
+            self.db.executemany(
+                "INSERT OR REPLACE INTO meta VALUES (?,?)", [(f"undone:{n}", n) for n in names]
+            )
+
+    def clear_undone(self, names: Iterable[str]) -> None:
+        with self.db:
+            self.db.executemany("DELETE FROM meta WHERE key=?", [(f"undone:{n}",) for n in names])
+
     def remote_id(self, name: str) -> str | None:
         row = self.db.execute("SELECT remote_id FROM calendars WHERE name=?", (name,)).fetchone()
         return row[0] if row else None
